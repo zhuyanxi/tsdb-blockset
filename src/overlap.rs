@@ -16,7 +16,7 @@
 //! [`crate::BlockCatalog::superseded`] or [`crate::BlockCatalog::conflicts`], and
 //! duplicate timestamps inside one series are governed by [`DuplicatePolicy`].
 //!
-//! The decisions are expressed over [`BlockFacts`] — the few `meta.json` fields
+//! The decisions are expressed over `BlockFacts` — the few `meta.json` fields
 //! that matter — so they can be reasoned about and tested without opening a
 //! block.
 

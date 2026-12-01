@@ -75,7 +75,8 @@
   `Sample`/`SampleValue`，Chunk 组织细节留在 `pub(crate)`。
 - **兼容性**：`SeriesSet` / `SampleIterator` 以 trait 形式给出，具体类型实现它们；
   未来换执行引擎只替换实现。
-- **验收**：不依赖 Arrow/DataFusion/PromQL 的示例程序（随 B3 落地，见 A8）。
+- **验收**：不依赖 Arrow/DataFusion/PromQL 的示例程序。示例必须真正读到 Sample，
+  因此随 B5（`SampleStream` 完成）落地，见 `examples/basic_query.rs`。
 
 ### B1 Block Catalog
 
@@ -86,8 +87,10 @@
   1. `meta::discover_blocks` 遇到**任一** Block 的 `meta.json` 损坏就整体失败，
      不满足「报告被忽略 Block 的原因」。对策：自己遍历目录 + `read_meta`，
      逐 Block 记录 `IgnoredBlock { path, reason }`。
-  2. 大量 Block 全量 `mmap` 会耗尽 fd。对策：`CatalogOptions::max_blocks` 上限，
-     超限返回明确错误；文档说明 fd 用量模型。
+  2. 大量 Block 全量 `mmap` 会耗尽资源。实测 `tsdb-reader` 在 map 成功后立即关闭
+     文件描述符，因此成本是虚拟地址空间、page cache 与每段一个 mapping
+     （Linux 计入 `vm.max_map_count`），不是 fd。对策：`CatalogOptions::max_blocks`
+     上限，超限返回明确错误；文档按实际情况描述资源模型。
   3. 同一 Block 重复登记。对策：以规范化路径 + ULID 双键去重。
 - **兼容性**：`meta.json` 缺失 `ulid` 时沿用 reader 行为（取目录名）。
 
@@ -163,9 +166,9 @@
 | 1 | B0 | crate 骨架、`error`/`series`/`series_identity`/`query` 契约、README | `cargo test`、`cargo doc` |
 | 2 | B1 | `block_handle`、`catalog`、`overlap`（父子规则）、测试 Block 写入器 | `tests/catalog.rs` |
 | 3 | B2 | `block_selector` | `tests/block_selection.rs` |
-| 4 | B3 | matcher 分发、`BlockSet`、`examples/basic_query.rs` | `tests/matcher_query.rs` |
+| 4 | B3 | matcher 分发、`BlockSet` | `tests/matcher_query.rs` |
 | 5 | B4 | `series_merge`（流式归并）、`LogicalSeries` | `tests/series_merge.rs` |
-| 6 | B5 | `chunk_merge`、`SampleStream`、Histogram/Stale 保真 | `tests/chunk_merge.rs` |
+| 6 | B5 | `chunk_merge`、`SampleStream`、`examples/basic_query.rs`、Histogram/Stale 保真 | `tests/chunk_merge.rs` |
 | 7 | B6 | 重叠策略、重复时间戳策略、Compaction 有效集合 | `tests/overlap.rs` |
 | 8 | B7 | 并发、取消、资源上限、统计 | `tests/concurrency.rs` |
 | 9 | 收尾 | benches、兼容性测试、全量验证 | `tests/compatibility.rs`、README |
@@ -185,3 +188,30 @@
    仍然正确，只是多了一层 `Arc<BlockParts>`。
 3. **A4 索引顺序假设**：若遇到非 Prometheus 写入器产出的乱序索引，会以
    corruption 错误暴露，而不是错误合并。
+
+## 6. 执行结果
+
+| 任务 | 交付 | 验证 |
+|---|---|---|
+| B0 | 契约 + 文档 | 21 单元 + 1 doctest |
+| B1 | catalog / overlap / 测试写入器 | 26 单元 + 17 集成 |
+| B2 | block_selector | 31 单元 + 7 集成 |
+| B3 | block_set / BlockCursor / QueryStats | 33 单元 + 12 集成 |
+| B4 | MergedSeriesSet | +10 集成 |
+| B5 | SampleStream / 示例 | +14 集成 + 示例可运行 |
+| B6 | 重叠策略与可观测性 | +8 集成 |
+| B7 | 并发与资源上限 | +8 集成 |
+| 收尾 | benches / 兼容性测试 / 错误处理文档 | 8 兼容性 + 3 基准 |
+
+与计划的偏差：
+
+1. **示例延后到 B5**：B0 的验收要求"惰性消费 Series/Samples"，而 Sample 流在 B5
+   才存在，硬在 B3 交付只能给出读不到 Samples 的假示例。
+2. **资源模型修正**：原计划假设每个 Block 占若干 fd；实测 reader 在 map 后关闭
+   fd，成本改为地址空间 + mapping 数量。
+3. **并发上限**：新增 `max_concurrent_queries`（非阻塞拒绝），原计划只有
+   `max_blocks` / `max_series`。
+4. **内存报告方式**：benchmark 内置计数分配器统计 Rust 堆，而不是只看 RSS——Block
+   数据在 mmap 中，RSS 无法回答"归并是否物化了 Series"。
+
+仍待补：Prometheus Go `Querier` 差分测试（见 README「已知缺口」）。
