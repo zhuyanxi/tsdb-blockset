@@ -61,6 +61,7 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 
 pub mod block_handle;
+pub mod block_selector;
 pub mod catalog;
 pub mod error;
 pub mod overlap;
@@ -70,6 +71,7 @@ pub mod series;
 pub mod series_identity;
 
 pub use block_handle::{BlockHandle, BlockOpenOptions, BlockParts};
+pub use block_selector::BlockSelector;
 pub use catalog::{BlockCatalog, CatalogOptions, IgnoreReason, IgnoredBlock};
 pub use error::{Error, Result};
 pub use overlap::{BlockConflict, DuplicatePolicy, Lineage, OverlapPolicy, Supersession};
