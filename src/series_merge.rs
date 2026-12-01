@@ -196,6 +196,8 @@ pub struct MergedSeriesSet<'a> {
     stats: QueryStats,
     errors: Vec<Error>,
     finished: bool,
+    /// Holds the query slot until this set is dropped.
+    _permit: Option<crate::block_set::QueryPermit>,
 }
 
 impl<'a> MergedSeriesSet<'a> {
@@ -204,6 +206,7 @@ impl<'a> MergedSeriesSet<'a> {
         errors: Vec<Error>,
         stats: QueryStats,
         options: MergeOptions,
+        permit: Option<crate::block_set::QueryPermit>,
     ) -> Self {
         let count = cursors.len();
         Self {
@@ -216,6 +219,7 @@ impl<'a> MergedSeriesSet<'a> {
             stats,
             errors,
             finished: false,
+            _permit: permit,
         }
     }
 

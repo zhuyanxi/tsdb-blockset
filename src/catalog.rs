@@ -28,11 +28,23 @@
 //!
 //! ## Resource model
 //!
-//! Opening a block maps its index and every chunk segment. File descriptors per
-//! block are therefore `1 (index) + 1 (tombstones, when present) + segments`.
-//! A directory with thousands of blocks can exhaust a low `ulimit`; set
-//! [`CatalogOptions::max_blocks`] to turn that into a clear error instead of an
-//! `EMFILE` half way through a query.
+//! Opening a block memory-maps its index, its tombstone file and every chunk
+//! segment, then closes the file descriptors. A large catalog therefore costs
+//! *virtual address space*, page cache and one mapping per segment (Linux counts
+//! them against `vm.max_map_count`, default ~65k) rather than file descriptors.
+//! Setting [`CatalogOptions::max_blocks`] turns an unreasonable directory into a
+//! clear error before anything is mapped.
+//!
+//! ## Blocks that change underneath
+//!
+//! A catalog snapshots the blocks it opened. `refresh()` builds a new snapshot;
+//! a query that is already running keeps its own `Arc` on the old parts, so it
+//! continues to read consistent data.
+//!
+//! Only *complete* rewrites are safe, though: the mappings point at the original
+//! file contents, and truncating or replacing a file that is still mapped can
+//! fault on access. Prometheus never rewrites a finished block — it writes a new
+//! directory — so this only matters for tooling that edits blocks in place.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};

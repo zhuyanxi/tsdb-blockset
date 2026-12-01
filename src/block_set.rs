@@ -20,6 +20,8 @@
 //! [`BlockMatches::errors`] or [`crate::QueryStats::is_complete`], because the
 //! result is then incomplete by construction. Nothing is ever dropped silently.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::block_handle::BlockHandle;
@@ -59,6 +61,14 @@ pub struct BlockSetOptions {
     pub max_series: Option<usize>,
     /// Cooperative cancellation checked by every iterator.
     pub cancellation: Option<Cancellation>,
+    /// Upper bound on concurrently live [`crate::MergedSeriesSet`] values.
+    ///
+    /// Defaults to `None`. Each open series set holds one decoded chunk per
+    /// contributing block once samples are read, so this is the knob that keeps
+    /// "many concurrent queries" from turning into "many concurrent decoders".
+    /// Exceeding it returns [`Error::TooManyQueries`] instead of blocking, which
+    /// keeps the API deadlock-free.
+    pub max_concurrent_queries: Option<usize>,
 }
 
 /// A catalog plus the policies used to query it.
@@ -71,6 +81,7 @@ pub struct BlockSet {
     superseded: Vec<Supersession>,
     ignored: Vec<crate::catalog::IgnoredBlock>,
     warnings: Vec<String>,
+    limiter: Arc<QueryLimiter>,
 }
 
 impl BlockSet {
@@ -99,6 +110,10 @@ impl BlockSet {
                 });
             }
         }
+        let limiter = Arc::new(QueryLimiter {
+            limit: options.max_concurrent_queries,
+            active: AtomicUsize::new(0),
+        });
         Ok(Self {
             root: catalog.root().to_path_buf(),
             selector: BlockSelector::new(catalog.blocks().iter().cloned()),
@@ -107,6 +122,7 @@ impl BlockSet {
             superseded: catalog.superseded().to_vec(),
             ignored: catalog.ignored().to_vec(),
             warnings: catalog.warnings().to_vec(),
+            limiter,
         })
     }
 
@@ -226,6 +242,8 @@ impl BlockSet {
     /// into one [`crate::LogicalSeries`]; samples are read later, per series, so
     /// nothing is materialised here beyond one candidate per block.
     pub fn select<'a>(&'a self, request: &SelectRequest) -> Result<MergedSeriesSet<'a>> {
+        // Acquire before doing any work, so a rejected query costs nothing.
+        let permit = self.limiter.acquire()?;
         let matches = self.open_cursors(request)?;
         let (cursors, errors, stats) = matches.into_parts();
         Ok(MergedSeriesSet::new(
@@ -239,7 +257,62 @@ impl BlockSet {
                 cancellation: self.options.cancellation.clone(),
                 range: request.time_range,
             },
+            Some(permit),
         ))
+    }
+
+    /// How many [`crate::MergedSeriesSet`] values are alive right now.
+    pub fn active_queries(&self) -> usize {
+        self.limiter.active.load(Ordering::Relaxed)
+    }
+
+    /// Configured concurrency bound, if any.
+    pub fn max_concurrent_queries(&self) -> Option<usize> {
+        self.limiter.limit
+    }
+}
+
+/// Counts live series sets and enforces the concurrency bound.
+#[derive(Debug)]
+struct QueryLimiter {
+    limit: Option<usize>,
+    active: AtomicUsize,
+}
+
+impl QueryLimiter {
+    fn acquire(self: &Arc<Self>) -> Result<QueryPermit> {
+        loop {
+            let current = self.active.load(Ordering::Acquire);
+            if let Some(limit) = self.limit {
+                if current >= limit {
+                    return Err(Error::TooManyQueries { limit });
+                }
+            }
+            if self
+                .active
+                .compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Ok(QueryPermit {
+                    limiter: Arc::clone(self),
+                });
+            }
+        }
+    }
+}
+
+/// Keeps a query slot occupied until the series set is dropped.
+///
+/// Dropping it — normally, on error or on cancellation — always releases the
+/// slot, so a failed query cannot leak capacity.
+#[derive(Debug)]
+pub struct QueryPermit {
+    limiter: Arc<QueryLimiter>,
+}
+
+impl Drop for QueryPermit {
+    fn drop(&mut self) {
+        self.limiter.active.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

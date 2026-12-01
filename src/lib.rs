@@ -59,8 +59,17 @@
 //! queried from several threads at once. Iterators ([`SeriesSet`],
 //! [`SampleIterator`]) are **not** `Send`: they borrow block state, hold
 //! per-block cursors and are meant to be created and consumed on one thread.
-//! Each query builds its own iterators, so concurrent queries never share
-//! mutable state.
+//! Each query builds its own cursors and its own merge state, so concurrent
+//! queries never share mutable state — the only shared parts are the immutable
+//! index/chunk mappings behind `Arc`.
+//!
+//! Cancellation is per query: each [`Cancellation`] flag belongs to one
+//! [`BlockSetOptions`], so stopping one query leaves the others untouched.
+//!
+//! Concurrent queries are bounded by
+//! [`BlockSetOptions::max_concurrent_queries`]; exceeding it returns
+//! [`Error::TooManyQueries`] rather than blocking, and the slot is released when
+//! the series set is dropped, including on the error and cancellation paths.
 
 #![deny(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
@@ -80,7 +89,7 @@ pub mod series_merge;
 
 pub use block_handle::{BlockHandle, BlockOpenOptions, BlockParts};
 pub use block_selector::BlockSelector;
-pub use block_set::{BlockErrorPolicy, BlockMatches, BlockSet, BlockSetOptions};
+pub use block_set::{BlockErrorPolicy, BlockMatches, BlockSet, BlockSetOptions, QueryPermit};
 pub use catalog::{BlockCatalog, CatalogOptions, IgnoreReason, IgnoredBlock};
 pub use chunk_merge::SampleStream;
 pub use error::{Error, Result};

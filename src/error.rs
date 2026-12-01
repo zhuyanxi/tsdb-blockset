@@ -103,6 +103,17 @@ pub enum Error {
         second: String,
     },
 
+    /// More queries are running than [`crate::BlockSetOptions::max_concurrent_queries`]
+    /// allows.
+    #[error(
+        "{limit} queries are already running; finish one first or raise \
+         max_concurrent_queries"
+    )]
+    TooManyQueries {
+        /// Configured upper bound.
+        limit: usize,
+    },
+
     /// The query was cancelled through its [`crate::Cancellation`] handle.
     #[error("query cancelled")]
     Cancelled,
