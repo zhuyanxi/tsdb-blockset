@@ -1,0 +1,21 @@
+# Keep the pinned toolchain actions and dev-dependencies visible.
+#
+# `tsdb-reader` is pinned exactly (`=0.3.0`) because this crate re-exports its
+# types; a dependabot PR that bumps it is a deliberate API decision, not a
+# routine update — review the changelog before merging.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "chore(ci)"

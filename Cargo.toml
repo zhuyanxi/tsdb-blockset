@@ -5,9 +5,28 @@ edition = "2021"
 rust-version = "1.82"
 license = "MIT"
 description = "Query layer over multiple immutable Prometheus TSDB blocks: block catalog, time-range selection, cross-block series merge and lazy sample streams"
+repository = "https://github.com/zhuyanxi/tsdb-blockset"
+homepage = "https://github.com/zhuyanxi/tsdb-blockset"
+documentation = "https://docs.rs/tsdb-blockset"
+readme = "README.md"
 keywords = ["prometheus", "tsdb", "blocks", "metrics", "query"]
 categories = ["database", "database-implementations"]
-readme = "README.md"
+# Keep the published package to the library, its tests/fixtures and the public
+# docs. The internal implementation plan stays in the repository only.
+include = [
+    "src/**",
+    "tests/**",
+    "benches/**",
+    "examples/**",
+    "docs/error-handling.md",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "SECURITY.md",
+    "LICENSE",
+]
 
 [dependencies]
 # Pinned exactly: the public API of this crate re-exports types from tsdb-reader,
@@ -20,7 +39,6 @@ thiserror = "2"
 [dev-dependencies]
 # Used by the test block writer to stamp valid CRC32C checksums.
 crc32c = "0.6"
-serde_json = "1"
 
 [[bench]]
 name = "catalog"
