@@ -24,6 +24,9 @@ Cargo.lock
 /tests/data/tmp/
 *.tmp.json
 
+# Local workspace metadata (agent memory, editor state)
+/.workbuddy/
+
 # Local configuration and secrets
 .env
 .env.*
