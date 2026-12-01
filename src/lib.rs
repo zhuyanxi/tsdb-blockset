@@ -60,13 +60,19 @@
 #![deny(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
 
+pub mod block_handle;
+pub mod catalog;
 pub mod error;
+pub mod overlap;
 pub mod query;
 pub mod sample;
 pub mod series;
 pub mod series_identity;
 
+pub use block_handle::{BlockHandle, BlockOpenOptions, BlockParts};
+pub use catalog::{BlockCatalog, CatalogOptions, IgnoreReason, IgnoredBlock};
 pub use error::{Error, Result};
+pub use overlap::{BlockConflict, DuplicatePolicy, Lineage, OverlapPolicy, Supersession};
 pub use query::{
     Cancellation, LabelMatcher, MatchType, SampleIterator, SelectRequest, SeriesSet, TimeRange,
 };
