@@ -1,184 +1,301 @@
 # tsdb-blockset
 
-在多个不可变 Prometheus TSDB Block 之上提供统一的目录管理、时间范围选择、
-Matcher 分发、跨 Block 逻辑 Series 归并与惰性 Sample 流。
+[![CI](https://github.com/zhuyanxi/tsdb-blockset/actions/workflows/ci.yml/badge.svg)](https://github.com/zhuyanxi/tsdb-blockset/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![MSRV](https://img.shields.io/badge/MSRV-1.82-blue.svg)](#compatibility)
+[![unsafe: forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](#compatibility)
 
-`tsdb-blockset` **不做** PromQL 语义，也**不依赖** Arrow / DataFusion / promql-rs。
-它的定位是 `tsdb-reader`（单 Block）与未来的 `tsdb-promql`（表达式执行）之间的
-中间层。
+**English** | [简体中文](README.zh-CN.md)
+
+Query many immutable Prometheus TSDB blocks as one logical data set — without a
+query engine.
+
+`tsdb-blockset` sits between [`tsdb-reader`](https://crates.io/crates/tsdb-reader)
+(one block at a time) and an execution engine such as `tsdb-promql` (not part of
+this repository). It owns everything that only becomes meaningful once there is
+*more than one* block: discovery, time-range pruning, matcher dispatch,
+cross-block series identity, chunk merging, and explicit rules for overlap and
+compaction.
 
 ```text
-tsdb-promql          ← 表达式、lookback、rate、聚合（后续项目）
+tsdb-promql          ← expressions, lookback, rate, aggregation (next project)
     │  SelectRequest / SeriesSet / SampleStream
-tsdb-blockset        ← 本文档：多 Block 目录、选择、归并
-    │  LabelMatcher / TimeRange / postings / chunk
-tsdb-reader 0.3.0    ← 单 Block 解析：index v1-v3、chunk 编码、tombstones
+tsdb-blockset        ← this crate: catalog, selection, merge, sample streams
+    │  LabelMatcher / TimeRange / postings / chunks / tombstones
+tsdb-reader 0.3.0    ← single-block parsing: index v1–v3, chunk encodings
 ```
 
-## 依赖
+No PromQL. No Arrow. No DataFusion. Two runtime dependencies, both visible in
+`Cargo.toml`: `tsdb-reader` and `thiserror`.
 
-`tsdb-reader` 精确固定为 **0.3.0**：
+## Status
+
+`0.1.0`, pre-release: the public API follows the contract below and is covered by
+122 tests, but it may still change between minor versions until `tsdb-promql` has
+adapted to it. Not yet published to crates.io.
+
+| Area | State |
+|---|---|
+| Block catalog, compaction resolution, tolerant discovery | done |
+| Half-open time-range selection, `O(log n + k)` | done |
+| Matcher dispatch, lazy cursors, early termination | done |
+| Logical series identity, streaming merge (`O(blocks)` memory) | done |
+| Sample streams: ordering, histograms, stale markers, tombstones | done |
+| Overlap / duplicate policies, all observable | done |
+| Concurrency, cancellation, resource limits | done |
+| Differential test against Prometheus' Go `Querier` | **not done**, see [Known gaps](#known-gaps) |
+
+## Why it exists
+
+Reading a single block is a solved problem: `tsdb-reader` parses index, chunks and
+tombstones. Reading *a directory of blocks* is where the interesting questions
+start, and every one of them has a wrong answer that looks right:
+
+- two blocks overlap in time — is that compaction, or a bug?
+- the same label set appears in six blocks — is it one series or six?
+- a parent block and its child are both on disk — do we emit samples twice?
+- one block is corrupt — do we silently return a shorter result?
+- a query is cancelled after ten seconds — are its buffers released?
+
+`tsdb-blockset` answers each of those with an explicit, testable rule, and never
+with a silent `continue`.
+
+## Installation
+
+Not on crates.io yet — depend on the repository and pin a commit or tag for
+reproducible builds:
 
 ```toml
-tsdb-reader = { version = "=0.3.0" }
+[dependencies]
+tsdb-blockset = { git = "https://github.com/zhuyanxi/tsdb-blockset", branch = "main" }
 ```
 
-不用 caret 区间，因为本 crate 的公共 API 直接 re-export 了
-`LabelMatcher`、`MatchType`、`TimeRange` 等类型——`tsdb-reader` 的任何 minor
-升级都可能是本 crate 的破坏性变更。默认特性（`mmap`、`crc`、`meta`、`regex`）
-全部启用：`meta` 用于读 `meta.json`，`regex` 用于 `=~` / `!~`，
-`crc` 用于识别损坏 Block。
+After the first release the usual form applies:
 
-## 完成状态
-
-| 任务 | 内容 | 状态 |
-|---|---|---|
-| B0 | 公共查询契约（`SelectRequest`/`SeriesSet`/`SampleIterator`/取消） | 完成 |
-| B1 | Block Catalog：发现、校验、去重、Compaction 父子、容错 | 完成 |
-| B2 | Block Selector：`[start, end)` 半开区间、`O(log n + k)` | 完成 |
-| B3 | 多 Block Matcher 分发、错误策略、提前终止 | 完成 |
-| B4 | 逻辑 Series 身份与流式归并（内存 `O(Blocks)`） | 完成 |
-| B5 | Chunk / Sample 有序合并、Histogram / Stale / Tombstone 保真 | 完成 |
-| B6 | Overlap、Compaction、重复时间戳的显式策略 | 完成 |
-| B7 | 并发、查询上限、取消、资源释放 | 完成 |
-
-## 设计要点
-
-| 主题 | 决策 |
-|---|---|
-| 时间语义 | 直接 re-export `tsdb_reader::TimeRange`，`[start, end)`，只有一套边界规则 |
-| Matcher 语义 | 直接 re-export `LabelMatcher` / `MatchType`，不重新实现 |
-| Block 句柄 | `Arc<BlockParts>`（`IndexReader` + `ChunkReader` + `Tombstones` + `BlockInfo`），绕开 `BlockReader: !Sync` |
-| 逻辑 Series 合并 | 利用「单 Block 内 postings 顺序 == Label 字典序」，做 k 路**流式**归并，内存 `O(Blocks)`；顺序被发现破坏时报 corruption |
-| Series 身份 | 完整 Label Set 比较；`SeriesId` 是查询期内单调计数器，哈希只作为候选键 |
-| 重叠与冲突 | 默认报错；`OverlapPolicy` / `DuplicatePolicy` 显式配置，任何丢弃都计入统计 |
-| 并发 | `BlockCatalog` / `BlockSet` 为 `Send + Sync`；每个查询自建迭代器；`max_concurrent_queries` 超限直接返回错误而不阻塞 |
-
-## 目录结构
-
-```text
-src/
-├── lib.rs               # 导出面与契约
-├── error.rs             # 错误分类
-├── query.rs             # SelectRequest、SeriesSet/SampleIterator trait、取消、统计
-├── series.rs            # Labels、LogicalSeries
-├── series_identity.rs   # SeriesId 与身份规则
-├── sample.rs            # Sample / SampleValue（含 owned histogram）
-├── block_handle.rs      # BlockParts 与共享句柄
-├── catalog.rs           # 目录扫描、校验、刷新、Compaction 父子
-├── block_selector.rs    # 时间范围选择
-├── block_set.rs         # 多 Block 查询入口、策略、并发上限
-├── series_merge.rs      # Matcher 游标与跨 Block 逻辑 Series 归并
-├── chunk_merge.rs       # Chunk / Sample 有序合并与 SampleStream
-└── overlap.rs           # 重叠、Compaction 与冲突策略
+```toml
+[dependencies]
+tsdb-blockset = "0.1"
 ```
 
-## 用法
+`tsdb-reader` is pinned to the exact version whose types the public API re-exports
+(`=0.3.0`), so a `cargo update` can never change matcher or time-range semantics
+underneath you.
+
+## Quick start
 
 ```rust
 use tsdb_blockset::{BlockCatalog, BlockSet, LabelMatcher, SelectRequest, TimeRange};
 
-let catalog = BlockCatalog::open_default("/var/lib/prometheus".as_ref())?;
-let set = BlockSet::new(catalog)?;
+fn main() -> Result<(), tsdb_blockset::Error> {
+    // 1. Discover and open every block in a Prometheus data directory
+    //    (a single block directory works too).
+    let catalog = BlockCatalog::open_default("/var/lib/prometheus".as_ref())?;
+    println!("{} blocks, {} ignored", catalog.len(), catalog.ignored().len());
 
-let request = SelectRequest::new(
-    vec![LabelMatcher::equal("__name__", "http_requests_total")],
-    TimeRange::new(1_700_000_000_000, 1_700_000_900_000),
-)?;
+    let set = BlockSet::new(catalog)?;
 
-let mut series_set = set.select(&request)?;
-while let Some(series) = series_set.next()? {
-    let mut samples = series_set.samples(&series);
-    while let Some(sample) = samples.next_sample()? {
-        println!("{} {:?} {:?}", sample.timestamp, series.labels(), sample.value);
+    // 2. One matcher list, one *physical* time range: [start, end).
+    let request = SelectRequest::new(
+        vec![LabelMatcher::equal("__name__", "http_requests_total")],
+        TimeRange::new(1_700_000_000_000, 1_700_000_900_000),
+    )?;
+
+    // 3. Series first, samples second — both lazy.
+    let mut series_set = set.select(&request)?;
+    while let Some(series) = series_set.next()? {
+        let mut samples = series_set.samples(&series);
+        while let Some(sample) = samples.next_sample()? {
+            println!("{:?} {} {:?}", series.labels(), sample.timestamp, sample.value);
+        }
     }
+    Ok(())
 }
 ```
 
-可运行示例（用仓库内的 Prometheus 真实 Block）：
+A complete, runnable version lives in [`examples/basic_query.rs`](examples/basic_query.rs);
+it prints per-series counts and the query statistics:
 
-```sh
-cargo run --example basic_query -- tests/data/prom-block
-```
-
-```
+```console
+$ cargo run --example basic_query -- tests/data/prom-block
 catalog: 1 block(s) under tests/data/prom-block, 0 ignored
   data range: [1700000000000, 1700000900000)
-     0 {__name__="diff_float_a",job="diff"} samples=56 ... blocks=1
-     1 {__name__="diff_float_b",job="diff"} samples=60 ... blocks=1
-     2 {__name__="diff_hist_float",job="diff"} samples=20 histograms=20 ... blocks=1
-     3 {__name__="diff_hist_int",job="diff"} samples=20 histograms=20 stale=1 ... blocks=1
+     2 {__name__="diff_hist_float",job="diff"} samples=20 histograms=20 stale=0 range=[1700000000000, 1700000285000] blocks=1
+     3 {__name__="diff_hist_int",job="diff"} samples=20 histograms=20 stale=1 range=[1700000000000, 1700000285000] blocks=1
 query: blocks=1 opened=1 series=4 scanned=4 chunks=6 samples=156 filtered=4 errors=0
 ```
 
-## 错误处理
+(Two of the four series are shown; the integer-histogram series ends with a stale
+marker, which is why `stale=1`.)
 
-完整的错误分类与建议处理方式见 [`docs/error-handling.md`](docs/error-handling.md)。
-速查：
+## Public API contract
 
-- `Error::Block { .. }` / `Error::Reader(..)`：数据损坏或不可读，`is_corruption()`
-  为真，通常应隔离该 Block；
-- `Error::InvalidRequest(..)` / `Error::InvalidLabels(..)`：请求非法，未读取任何数据；
-- `Error::UnresolvedOverlap { .. }`：策略拒绝，需要显式选择
-  `OverlapPolicy::Warn` 或先做 Compaction；
-- `Error::DuplicateTimestamp { .. }`：同一 Series 同一时间戳来自多个 Block，
-  需要显式选择 `DuplicatePolicy`；
-- `Error::TooManySeries { .. }` / `Error::TooManyQueries { .. }` /
-  `Error::TooManyBlocks { .. }`：触发资源上限，`is_limit()` 为真；
-- `Error::Cancelled`：协作式取消。
+These are the guarantees `tsdb-promql` will program against, each backed by tests:
 
-用 `BlockErrorPolicy::Collect` 时结果可能不完整，必须检查
-`QueryStats::is_complete()` 或 `BlockMatches::errors()`。
+1. **Matcher semantics are `tsdb-reader`'s.** `LabelMatcher` and `MatchType` are
+   re-exported, not reimplemented: fully anchored regexes, a missing label treated
+   as the empty string, and the same special cases for `.*` and `.+`.
+2. **A time range is `[start, end)` and is never widened.** Blocks and queries use
+   the same half-open rule; chunk metadata and tombstones are closed intervals, and
+   that conversion happens exactly once, inside `tsdb-reader`.
+3. **One label set is one `LogicalSeries` per query.** Identity is full label-set
+   equality; hashes are never used to decide it.
+4. **Samples of a series are emitted in timestamp order**, with no lookback, step
+   snapping or PromQL function applied.
+5. **Labels, histogram kind and stale markers survive verbatim.** Integer histogram
+   counts never pass through `f64`; stale markers are recognised in all three
+   Prometheus encodings.
+6. **Iteration is lazy, cancellable and fallible.** Errors are returned, not logged
+   and swallowed.
+7. **No PromQL, Arrow or DataFusion types appear in the public API** — enforced by a
+   test that reads the dependency list in `Cargo.toml`.
 
-## 测试
-
-```sh
-cargo test                                  # 单元 + 集成 (约 100 用例)
-cargo test --release                        # 同上，优化构建
-cargo clippy --all-targets                  # 零告警
-cargo bench                                 # 三个基准 + 堆内存报告
-```
-
-测试夹具分两类：
-
-- `tests/support` 里的 Block 写入器：直接构造 index v2 + XOR chunk + tombstones，
-  用于多 Block、重叠、Compaction、边界等需要精确布局的场景；
-- `tests/data/prom-block/`：由 Prometheus 自身写出、随 `tsdb-reader`（MIT）发布的
-  真实 Block，包含整数直方图（2^60 量级）、浮点直方图、Tombstone，用于验证
-  类型与删除语义不被中间层破坏。
-
-测试矩阵覆盖：单/多/相邻/跨/重叠 Block；单 Block 与跨 Block Series；消失后重现；
-Float / IntHistogram / FloatHistogram / Stale Marker；Tombstone、Compaction 父子、
-损坏 Block、目录缺失、重复 ULID；无 Matcher / 精确 / 负向 / 正则 / 多 Matcher；
-并发、取消、部分失败。
-
-## Benchmark 与内存
-
-`cargo bench` 的输出（Apple Silicon，release）：
+## How a query flows
 
 ```text
- 10 blocks, 1-minute window      0.030 us   33.8M queries/s
-500 blocks, 1-minute window      0.028 us   35.2M queries/s   ← 与目录规模无关
-500 blocks, full range           0.854 us    1.17M queries/s   ← 与命中数线性
-open  50 blocks                 100.2  us    9.98K blocks/s
-full scan, 80000 samples         0.199 us    5.0M samples/s
-merge heap: 200 series → 54.0 KiB，2000 series → 75.9 KiB        ← 10x Series 仅 1.4x 内存
+BlockCatalog::open        discover, validate, drop compacted parents, report conflicts
+      │
+BlockSet                  policies: overlap, duplicates, block errors, limits, cancellation
+      │  select(request)
+      ├── BlockSelector   [min_time, max_time) ∩ [start, end)  →  binary search
+      ├── BlockCursor×N   one postings plan per block, resolved lazily
+      └── MergedSeriesSet k-way merge by label set
+            │  samples(&series)
+            └── SampleStream   k-way merge by timestamp, one chunk in flight per block
 ```
 
-内存报告由 benchmark 内置的计数分配器采集（只统计 Rust 堆，Block 数据在 mmap 中），
-比 RSS 更能说明「归并没有把 Series / Sample 物化到内存」。
-`/proc` 不可用时进程 RSS 会显示 `n/a`。
+The merge streams instead of materialising because of one property of the
+Prometheus index: series records are written in label order and a series reference
+is its record offset, so **iterating a postings list walks label sets in ascending
+order**. A k-way merge therefore needs one candidate per block — `O(blocks)`
+memory, not `O(series)`. The assumption is checked while streaming: a block that
+returns labels out of order is reported as corrupt instead of producing a wrong
+grouping.
 
-## 已知缺口
+## Design decisions
 
-1. **Go 差分测试缺位**：任务清单 §4.1 要求与 Prometheus Go TSDB `Querier` 做差分。
-   当前环境未缓存 `prometheus/tsdb`（引入需拉取完整模块图，含对象存储 SDK），
-   与「离线可复现」目标冲突。替代：Prometheus 实际写出的 Block + 其 ground truth，
-   外加 `tests/compatibility.rs` 中「12 种 matcher × 4 种 label 组合」的语义
-   差分（postings 计划 vs 逐值求值）。补齐方式见 `docs/implementation-plan.md`。
-2. **Block 运行期被原地改写**：mmap 语义决定原地截断会导致访问缺页。Prometheus
-   只写新目录不原地改写，`refresh()` 也采用快照，因此仅在原地编辑工具中需要注意。
+| Topic | Decision | Why |
+|---|---|---|
+| Time and matchers | re-export `tsdb_reader::{TimeRange, LabelMatcher, MatchType}` | a second definition would drift from the reader |
+| Block handle | `Arc<BlockParts>` from `BlockReader::into_parts()` | `BlockReader` is `!Sync`; the three parts are `Send + Sync` |
+| Series identity | full label comparison, `SeriesId` is a per-query counter | a hash collision must never merge two series |
+| Overlap | `OverlapPolicy::Error` by default, `Warn` opt-in | no rule is better than a silent winner |
+| Duplicates | `DuplicatePolicy::Error` by default, `KeepFirst`/`KeepLast` opt-in | same reason; drops are counted |
+| Block failures | `BlockErrorPolicy::Fail` by default, `Collect` opt-in | an incomplete result must be labelled as such |
+| Concurrency | `BlockSet` is `Send + Sync`, iterators are `!Send` | shared immutable mappings, per-query mutable state |
+| Resource limits | `max_blocks`, `max_series`, `max_concurrent_queries` | fail fast instead of exhausting memory or blocking |
+
+## Compatibility
+
+| Item | Value |
+|---|---|
+| MSRV | **1.82** (uses `Option::is_none_or`) |
+| `tsdb-reader` | **`=0.3.0`**, default features (`mmap`, `crc`, `meta`, `regex`) |
+| Block formats | every index version (v1–v3) and chunk encoding Prometheus writes |
+| `unsafe` | `#![forbid(unsafe_code)]` in the library |
+| Thread safety | `BlockCatalog`/`BlockSet`: `Send + Sync`; `MergedSeriesSet`/`SampleStream`: `!Send` by design |
+| Platforms | no platform-specific code outside the `#[cfg(unix)]` descriptor test; developed on macOS (Apple Silicon) |
+
+Blocks must not be truncated or rewritten while a query is reading them: the
+mappings are `mmap`, and Prometheus itself only ever writes *new* directories.
+`BlockCatalog::refresh()` takes a new snapshot; a running query keeps its own.
+
+## Testing
+
+```sh
+cargo test                 # 122 tests: 35 unit, 85 integration, 2 doctests
+cargo test --release       # same suite, optimised
+cargo clippy --all-targets # zero warnings
+cargo fmt --check
+cargo doc --no-deps        # zero warnings
+```
+
+| File | Focus |
+|---|---|
+| `tests/catalog.rs` (17) | discovery, broken metadata, duplicate ULIDs, compaction (incl. transitive), refresh, limits |
+| `tests/block_selection.rs` (7) | both boundary directions, adjacent blocks, empty/reversed ranges, ties |
+| `tests/matcher_query.rs` (12) | cross-block matchers, label order, regex anchoring, early termination, fail vs collect |
+| `tests/series_merge.rs` (10) | same label set across blocks, distinct sets, gaps, ids, series limit, out-of-order index |
+| `tests/chunk_merge.rs` (14) | ordering, boundaries, tombstones, histograms, stale markers, duplicate policy, cancellation |
+| `tests/overlap.rs` (8) | compacted parent/child, partial overlap, warn policy, histogram duplicates |
+| `tests/concurrency.rs` (7) | `Send + Sync`, 8 threads, interleaved iterators, per-query cancel, query limit |
+| `tests/fd.rs` (2) | descriptor stability over 50 queries, cancellation cleanup |
+| `tests/compatibility.rs` (8) | type identity with `tsdb-reader`, dependency list, object safety, 12-matcher semantic matrix |
+
+Fixtures come from two places. `tests/support/` is a self-contained block writer
+(index v2, symbol table, postings, postings table, XOR chunks, tombstones), so
+multi-block scenarios do not depend on a Go toolchain. `tests/data/prom-block/` is
+a block written by Prometheus itself — integer histograms with counts above 2^53,
+float histograms and a real tombstone — which is what keeps the fidelity
+assertions honest.
+
+## Benchmarks
+
+```sh
+cargo bench                              # all three
+cargo bench --bench multi_block_select   # selection only
+```
+
+Apple Silicon, `--release`, indicative numbers from `cargo bench`:
+
+| Measurement | Result |
+|---|---|
+| Select a 1-minute window in 10 → 500 blocks | 0.030 → 0.028 µs (independent of catalog size) |
+| Select a full range over 500 blocks | 0.854 µs |
+| Open 50 blocks, 20 series each | 100 µs |
+| Full scan, 80 000 samples | 0.199 µs/sample (~5 M samples/s) |
+| Merge heap, 200 series → 2 000 series | 54 → 76 KiB (1.4×, not 10×) |
+
+The last row is the memory model measured rather than asserted: the benchmarks
+install a counting global allocator, so "heap" means what this crate itself
+allocated (block data lives in `mmap`, not on the heap).
+
+## Documentation
+
+- API reference: <https://docs.rs/tsdb-blockset> after the first release, or
+  `cargo doc --open`
+- [Error handling](docs/error-handling.md): error taxonomy, the incomplete-result
+  contract, cancellation and resource lifetimes
+- [`examples/basic_query.rs`](examples/basic_query.rs): end-to-end, public API only
+- [Implementation plan](https://github.com/zhuyanxi/tsdb-blockset/blob/main/docs/implementation-plan.md): task-by-task analysis, risks,
+  assumptions and where the delivered code deviates from the plan
+
+## Known gaps
+
+1. **No differential test against Prometheus' Go `Querier` yet.** The task list
+   asks for one. `prometheus/tsdb` is not vendored here, and pulling its module
+   graph conflicts with offline-reproducible builds. The substitutes in place are a
+   Prometheus-written block with its ground truth, plus a semantic matrix in
+   `tests/compatibility.rs` that compares the index-level postings plan against
+   per-value matcher evaluation for 12 operators. Closing the gap means a Go
+   generator under `fixtures/gen/` plus a Rust comparator.
+2. **In-place block rewrites are out of scope.** `mmap` semantics make truncating a
+   block that is being read a fault, not an error. Prometheus does not do this;
+   tooling that edits blocks in place should replace the directory instead.
+
+## Contributing
+
+Issues and pull requests are welcome — please read
+[CONTRIBUTING.md](CONTRIBUTING.md) first. In short: `cargo fmt`, zero clippy
+warnings, tests for every behaviour change, and one logical change per commit.
+
+This is a single-maintainer project: reviews are best-effort, and a PR that comes
+with a failing-test reproducer moves much faster than one that does not.
+
+This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md). Security
+reports go through [SECURITY.md](SECURITY.md), not the public issue tracker.
 
 ## License
 
-MIT
+[MIT](LICENSE) © 2026 zhuyanxi.
+
+You may use, modify and redistribute this crate, including commercially, as long
+as the copyright notice and permission notice are retained. There is no warranty.
+
+### Third-party notices
+
+- The block under `tests/data/prom-block/01M70C8VV61N5H5VWXB17HQQ1S` was written by
+  Prometheus' own TSDB writers and is redistributed from the
+  [`tsdb-reader`](https://github.com/zhuyanxi/tsdb-reader) test suite, which is MIT
+  licensed. See [`tests/data/README.md`](tests/data/README.md) for what it covers.
+- `tsdb-reader` and `thiserror` are MIT/Apache-2.0 dual licensed; both are
+  compatible with this crate's MIT license.
