@@ -1,0 +1,27 @@
+[package]
+name = "tsdb-blockset"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+license = "MIT"
+description = "Query layer over multiple immutable Prometheus TSDB blocks: block catalog, time-range selection, cross-block series merge and lazy sample streams"
+keywords = ["prometheus", "tsdb", "blocks", "metrics", "query"]
+categories = ["database", "database-implementations"]
+readme = "README.md"
+
+[dependencies]
+# Pinned exactly: the public API of this crate re-exports types from tsdb-reader,
+# so a minor bump there is an API change here. Default features (mmap, crc, meta,
+# regex) are all required: `meta` to read meta.json, `regex` for =~ / !~ matchers,
+# `crc` to detect corrupt blocks.
+tsdb-reader = { version = "=0.3.0" }
+thiserror = "2"
+
+[dev-dependencies]
+# Used by the test block writer to stamp valid CRC32C checksums.
+crc32c = "0.6"
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
