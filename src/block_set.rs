@@ -179,6 +179,18 @@ impl BlockSet {
             self.selector.select(request.time_range)
         };
         stats.blocks_selected = selected.len();
+        if !self.conflicts.is_empty() {
+            // Make the tolerated overlap observable at query level, not just at
+            // catalogue level.
+            stats.overlapping_blocks = selected
+                .iter()
+                .filter(|block| {
+                    self.conflicts.iter().any(|conflict| {
+                        conflict.first == block.id() || conflict.second == block.id()
+                    })
+                })
+                .count();
+        }
 
         let mut cursors = Vec::with_capacity(selected.len());
         let mut errors = Vec::new();

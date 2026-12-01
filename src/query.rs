@@ -188,6 +188,12 @@ pub struct QueryStats {
     pub samples_filtered: u64,
     /// Samples dropped by the duplicate policy.
     pub duplicates_dropped: u64,
+    /// Selected blocks that take part in an unresolved overlap.
+    ///
+    /// Only non-zero when [`crate::OverlapPolicy::Warn`] let such blocks through;
+    /// it is the query-level counterpart of
+    /// [`crate::BlockSet::conflicts`].
+    pub overlapping_blocks: usize,
     /// Block-level failures tolerated by [`crate::BlockErrorPolicy::Collect`].
     pub errors: u64,
     /// Wall-clock time spent, in milliseconds, when the producer measured it.
@@ -205,6 +211,7 @@ impl QueryStats {
         self.samples_emitted += other.samples_emitted;
         self.samples_filtered += other.samples_filtered;
         self.duplicates_dropped += other.duplicates_dropped;
+        self.overlapping_blocks += other.overlapping_blocks;
         self.errors += other.errors;
         self.elapsed_ms = self.elapsed_ms.max(other.elapsed_ms);
     }

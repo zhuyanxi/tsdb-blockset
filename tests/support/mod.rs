@@ -805,6 +805,48 @@ fn meta_json(spec: &BlockSpec, series: &[PreparedSeries]) -> String {
     )
 }
 
+/// Copies a block directory under a new ULID, rewriting `meta.json`.
+///
+/// The index and chunk files do not contain the ULID, so a copy is a byte-exact
+/// duplicate of the data: exactly what two overlapping blocks with histograms and
+/// tombstones need.
+pub fn copy_block_with_ulid(source: &Path, root: &Path, ulid: &str) -> PathBuf {
+    let dir = root.join(ulid);
+    std::fs::create_dir_all(dir.join("chunks")).expect("create copy dirs");
+    std::fs::copy(source.join("index"), dir.join("index")).expect("copy index");
+    for entry in std::fs::read_dir(source.join("chunks")).expect("read chunks") {
+        let entry = entry.expect("chunk entry");
+        std::fs::copy(entry.path(), dir.join("chunks").join(entry.file_name()))
+            .expect("copy chunk segment");
+    }
+    let tombstones = source.join("tombstones");
+    if tombstones.is_file() {
+        std::fs::copy(tombstones, dir.join("tombstones")).expect("copy tombstones");
+    }
+    let meta = std::fs::read_to_string(source.join("meta.json")).expect("read meta");
+    let meta = meta
+        .replace(
+            &format!("\"ulid\": \"{}\"", read_ulid(source)),
+            &format!("\"ulid\": \"{ulid}\""),
+        )
+        .replace(
+            &format!("\"ulid\":\"{}\"", read_ulid(source)),
+            &format!("\"ulid\":\"{ulid}\""),
+        );
+    std::fs::write(dir.join("meta.json"), meta).expect("write meta");
+    dir
+}
+
+/// Reads the ULID out of a block's `meta.json` without a JSON dependency.
+fn read_ulid(block: &Path) -> String {
+    let meta = std::fs::read_to_string(block.join("meta.json")).expect("read meta");
+    let start = meta.find("\"ulid\"").expect("ulid field") + 6;
+    let rest = &meta[start..];
+    let open = rest.find('"').expect("opening quote") + 1;
+    let close = rest[open..].find('"').expect("closing quote") + open;
+    rest[open..close].to_string()
+}
+
 /// Path of the Prometheus-written block copied from `tsdb-reader`'s test data.
 pub fn prom_fixture_block() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/prom-block/01M70C8VV61N5H5VWXB17HQQ1S")
