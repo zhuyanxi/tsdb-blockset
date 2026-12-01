@@ -126,6 +126,11 @@ pub struct BlockSpec {
     pub omit_meta: bool,
     /// Write invalid JSON into `meta.json`.
     pub broken_meta: bool,
+    /// Write series records in insertion order instead of label order.
+    ///
+    /// Produces the index shape a non-Prometheus writer could accidentally
+    /// create; the merge must reject it instead of grouping wrongly.
+    pub unsorted_series: bool,
     /// Omit the postings sections from the index.
     ///
     /// The resulting block opens and its series section is readable, but label
@@ -150,6 +155,7 @@ impl BlockSpec {
             corrupt_index: false,
             omit_meta: false,
             broken_meta: false,
+            unsorted_series: false,
             without_postings: false,
         }
     }
@@ -221,6 +227,12 @@ impl BlockSpec {
         self
     }
 
+    /// Writes series records out of label order.
+    pub fn unsorted_series(mut self) -> Self {
+        self.unsorted_series = true;
+        self
+    }
+
     /// Omits the postings sections, so label lookups fail at query time.
     pub fn without_postings(mut self) -> Self {
         self.without_postings = true;
@@ -274,7 +286,9 @@ pub fn write_block(root: &Path, spec: &BlockSpec) -> PathBuf {
     }
 
     // 2. Index: order must be the on-disk label order.
-    prepared.sort_by(|a, b| a.labels.cmp(&b.labels));
+    if !spec.unsorted_series {
+        prepared.sort_by(|a, b| a.labels.cmp(&b.labels));
+    }
     if !spec.corrupt_index {
         std::fs::write(
             dir.join("index"),

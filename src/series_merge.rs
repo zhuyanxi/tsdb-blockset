@@ -45,8 +45,11 @@ use std::ops::Range;
 use tsdb_reader::{chunks::chunk_index_range, BoxPostings, ChunkMeta, SeriesRef};
 
 use crate::block_handle::{BlockHandle, BlockParts};
+use crate::block_set::BlockErrorPolicy;
 use crate::error::{Error, Result};
-use crate::query::SelectRequest;
+use crate::query::{Cancellation, QueryStats, SelectRequest, TimeRange};
+use crate::series::{ChunkGroup, Labels, LogicalSeries};
+use crate::series_identity::{SeriesId, SeriesIdAllocator};
 
 /// A lazy matcher iterator over the series of one block.
 ///
@@ -58,6 +61,8 @@ pub struct BlockCursor<'a> {
     range: crate::TimeRange,
     exhausted: bool,
     scanned: u64,
+    /// Labels of the previous emission, to enforce ascending order.
+    last: Option<Labels>,
 }
 
 impl<'a> BlockCursor<'a> {
@@ -78,6 +83,7 @@ impl<'a> BlockCursor<'a> {
             range: request.time_range,
             exhausted: false,
             scanned: 0,
+            last: None,
         })
     }
 
@@ -126,8 +132,227 @@ impl<'a> BlockCursor<'a> {
                 // The labels matched but the data does not reach the range.
                 continue;
             }
+
+            // The merge below relies on label order, which holds for a
+            // Prometheus index because references are record offsets. Check it
+            // instead of trusting it: a corrupt block must not silently produce
+            // a wrong grouping.
+            let labels = series_labels(&series).map_err(|e| Error::block(self.block.id(), e))?;
+            if let Some(previous) = &self.last {
+                if *previous >= labels {
+                    return Err(Error::block(
+                        self.block.id(),
+                        tsdb_reader::Error::corrupt(format!(
+                            "series records are not in ascending label order: {labels} after {previous}"
+                        )),
+                    ));
+                }
+            }
+            self.last = Some(labels);
             return Ok(Some(series));
         }
+    }
+}
+
+/// Reads the label set of a resolved series record.
+///
+/// `tsdb-reader` already returns labels sorted by name; this re-validates them
+/// (and rejects duplicate names) because a malformed index must fail here rather
+/// than make two different series look identical.
+pub(crate) fn series_labels(series: &SeriesRef) -> std::result::Result<Labels, tsdb_reader::Error> {
+    Labels::from_sorted(series.labels.clone())
+        .map_err(|e| tsdb_reader::Error::corrupt(format!("series labels: {e}")))
+}
+
+/// The cross-block merge: one logical series per distinct label set.
+///
+/// Created by [`crate::BlockSet::select`]. Memory use is
+/// `O(blocks)`; see the module docs for why that is possible.
+pub struct MergedSeriesSet<'a> {
+    cursors: Vec<BlockCursor<'a>>,
+    /// Current candidate per cursor.
+    heads: Vec<Option<SeriesRef>>,
+    /// Labels of the current candidate, built once per advance.
+    head_labels: Vec<Option<Labels>>,
+    /// Cursors that produced their last series (or failed and were collected).
+    done: Vec<bool>,
+    ids: SeriesIdAllocator,
+    range: TimeRange,
+    block_errors: BlockErrorPolicy,
+    max_series: Option<usize>,
+    cancellation: Option<Cancellation>,
+    stats: QueryStats,
+    errors: Vec<Error>,
+    finished: bool,
+}
+
+impl<'a> MergedSeriesSet<'a> {
+    pub(crate) fn new(
+        cursors: Vec<BlockCursor<'a>>,
+        errors: Vec<Error>,
+        stats: QueryStats,
+        block_errors: BlockErrorPolicy,
+        max_series: Option<usize>,
+        cancellation: Option<Cancellation>,
+        range: TimeRange,
+    ) -> Self {
+        let count = cursors.len();
+        Self {
+            cursors,
+            heads: (0..count).map(|_| None).collect(),
+            head_labels: (0..count).map(|_| None).collect(),
+            done: vec![false; count],
+            ids: SeriesIdAllocator::new(),
+            range,
+            block_errors,
+            max_series,
+            cancellation,
+            stats,
+            errors,
+            finished: false,
+        }
+    }
+
+    /// Returns the next logical series, or `None` when every block is drained.
+    ///
+    /// All blocks that hold the same label set are consumed in one step, so a
+    /// series is emitted exactly once per query.
+    ///
+    /// Not `Iterator`: the item is fallible, and `Iterator<Item = Result<_>>`
+    /// stops at the first error while a query may want to keep its cursor. The
+    /// name follows the crate's [`SeriesSet`](crate::SeriesSet) contract.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Result<Option<LogicalSeries>> {
+        if self.finished {
+            return Ok(None);
+        }
+        if let Some(token) = &self.cancellation {
+            token.check()?;
+        }
+        self.advance_cursors()?;
+
+        let Some(minimum) = self.minimum_head() else {
+            self.finished = true;
+            return Ok(None);
+        };
+
+        let mut groups: Vec<ChunkGroup> = Vec::new();
+        for index in 0..self.cursors.len() {
+            let matches = self.head_labels[index]
+                .as_ref()
+                .is_some_and(|labels| *labels == minimum);
+            if !matches {
+                continue;
+            }
+            let series = self.heads[index]
+                .take()
+                .expect("a head with labels is present");
+            self.head_labels[index] = None;
+            let window = chunk_window(&series.chunks, self.range);
+            groups.push(ChunkGroup {
+                block: index,
+                chunks: series.chunks[window].to_vec(),
+            });
+        }
+        debug_assert!(!groups.is_empty(), "the minimum came from some cursor");
+        groups.sort_by_key(|group| group.block);
+
+        if let Some(limit) = self.max_series {
+            if self.stats.series_emitted as usize >= limit {
+                return Err(Error::TooManySeries { limit });
+            }
+        }
+
+        let id: SeriesId = self.ids.alloc();
+        self.stats.series_emitted += 1;
+        Ok(Some(LogicalSeries {
+            id,
+            labels: minimum,
+            groups: groups.into(),
+        }))
+    }
+
+    /// Pulls one candidate per cursor that does not have one yet.
+    fn advance_cursors(&mut self) -> Result<()> {
+        for index in 0..self.cursors.len() {
+            if self.heads[index].is_some() || self.done[index] {
+                continue;
+            }
+            match self.cursors[index].next_series() {
+                Ok(Some(series)) => {
+                    let labels = series_labels(&series)
+                        .map_err(|e| Error::block(self.cursors[index].block().id(), e))?;
+                    self.heads[index] = Some(series);
+                    self.head_labels[index] = Some(labels);
+                }
+                Ok(None) => self.done[index] = true,
+                Err(error) => match self.block_errors {
+                    BlockErrorPolicy::Fail => return Err(error),
+                    BlockErrorPolicy::Collect => {
+                        self.stats.errors += 1;
+                        self.errors.push(error);
+                        // The block stops contributing; the caller can see why.
+                        self.done[index] = true;
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+
+    /// Smallest label set among the current candidates.
+    fn minimum_head(&self) -> Option<Labels> {
+        let mut minimum: Option<&Labels> = None;
+        for labels in self.head_labels.iter().flatten() {
+            if minimum.is_none_or(|current| labels < current) {
+                minimum = Some(labels);
+            }
+        }
+        minimum.cloned()
+    }
+
+    /// Counters describing what the merge did so far.
+    pub fn stats(&self) -> QueryStats {
+        let mut stats = self.stats;
+        stats.blocks_opened = self.cursors.len();
+        stats.series_scanned = self.cursors.iter().map(|cursor| cursor.scanned()).sum();
+        stats
+    }
+
+    /// Block failures tolerated by [`BlockErrorPolicy::Collect`].
+    pub fn errors(&self) -> &[Error] {
+        &self.errors
+    }
+
+    /// True once every cursor is drained.
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    /// Number of blocks taking part in the merge.
+    pub fn block_count(&self) -> usize {
+        self.cursors.len()
+    }
+
+    /// Identity allocator state: how many logical series were assigned an id.
+    pub fn series_allocated(&self) -> u64 {
+        self.ids.len()
+    }
+}
+
+impl crate::query::SeriesSet for MergedSeriesSet<'_> {
+    fn next(&mut self) -> Result<Option<LogicalSeries>> {
+        MergedSeriesSet::next(self)
+    }
+}
+
+impl std::fmt::Debug for MergedSeriesSet<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MergedSeriesSet")
+            .field("blocks", &self.cursors.len())
+            .field("emitted", &self.stats.series_emitted)
+            .field("finished", &self.finished)
+            .finish()
     }
 }
 

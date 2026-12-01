@@ -85,3 +85,4 @@ pub use query::{
 pub use sample::{FloatHistogram, IntHistogram, Sample, SampleKind, SampleValue};
 pub use series::{Label, Labels, LogicalSeries};
 pub use series_identity::{SeriesId, SeriesIdAllocator};
+pub use series_merge::MergedSeriesSet;

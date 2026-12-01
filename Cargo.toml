@@ -2,7 +2,7 @@
 name = "tsdb-blockset"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.82"
 license = "MIT"
 description = "Query layer over multiple immutable Prometheus TSDB blocks: block catalog, time-range selection, cross-block series merge and lazy sample streams"
 keywords = ["prometheus", "tsdb", "blocks", "metrics", "query"]

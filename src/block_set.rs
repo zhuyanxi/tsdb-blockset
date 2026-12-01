@@ -28,7 +28,7 @@ use crate::catalog::BlockCatalog;
 use crate::error::{Error, Result};
 use crate::overlap::{BlockConflict, DuplicatePolicy, OverlapPolicy, Supersession};
 use crate::query::{Cancellation, QueryStats, SelectRequest};
-use crate::series_merge::BlockCursor;
+use crate::series_merge::{BlockCursor, MergedSeriesSet};
 
 /// What to do when a block cannot be read during a query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -204,6 +204,27 @@ impl BlockSet {
             errors,
             stats,
         })
+    }
+}
+
+impl BlockSet {
+    /// Runs a select request and returns a lazy iterator over logical series.
+    ///
+    /// Series with the same complete label set in different blocks are merged
+    /// into one [`crate::LogicalSeries`]; samples are read later, per series, so
+    /// nothing is materialised here beyond one candidate per block.
+    pub fn select<'a>(&'a self, request: &SelectRequest) -> Result<MergedSeriesSet<'a>> {
+        let matches = self.open_cursors(request)?;
+        let (cursors, errors, stats) = matches.into_parts();
+        Ok(MergedSeriesSet::new(
+            cursors,
+            errors,
+            stats,
+            self.options.block_errors,
+            self.options.max_series,
+            self.options.cancellation.clone(),
+            request.time_range,
+        ))
     }
 }
 
