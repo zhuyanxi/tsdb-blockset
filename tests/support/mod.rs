@@ -126,6 +126,11 @@ pub struct BlockSpec {
     pub omit_meta: bool,
     /// Write invalid JSON into `meta.json`.
     pub broken_meta: bool,
+    /// Omit the postings sections from the index.
+    ///
+    /// The resulting block opens and its series section is readable, but label
+    /// lookups fail — the shape of a block whose index was written half way.
+    pub without_postings: bool,
 }
 
 impl BlockSpec {
@@ -145,6 +150,7 @@ impl BlockSpec {
             corrupt_index: false,
             omit_meta: false,
             broken_meta: false,
+            without_postings: false,
         }
     }
 
@@ -214,6 +220,12 @@ impl BlockSpec {
         self.broken_meta = true;
         self
     }
+
+    /// Omits the postings sections, so label lookups fail at query time.
+    pub fn without_postings(mut self) -> Self {
+        self.without_postings = true;
+        self
+    }
 }
 
 /// Writes a block under `root/<dir>` and returns its directory.
@@ -264,7 +276,11 @@ pub fn write_block(root: &Path, spec: &BlockSpec) -> PathBuf {
     // 2. Index: order must be the on-disk label order.
     prepared.sort_by(|a, b| a.labels.cmp(&b.labels));
     if !spec.corrupt_index {
-        std::fs::write(dir.join("index"), build_index(&prepared)).expect("write index");
+        std::fs::write(
+            dir.join("index"),
+            build_index(&prepared, spec.without_postings),
+        )
+        .expect("write index");
     }
 
     // 3. Tombstones, referring to the same series references as the index.
@@ -479,7 +495,7 @@ fn write_xor_value(
 }
 
 /// Assembles a complete index file (format v2) for the prepared series.
-fn build_index(series: &[PreparedSeries]) -> Vec<u8> {
+fn build_index(series: &[PreparedSeries], without_postings: bool) -> Vec<u8> {
     // Symbol table: every label name and value, sorted, deduplicated.
     let mut symbols: Vec<String> = Vec::new();
     for prepared in series {
@@ -553,6 +569,20 @@ fn build_index(series: &[PreparedSeries]) -> Vec<u8> {
         }
     }
 
+    if without_postings {
+        // A block with a series section but no label space: readable, but every
+        // matcher lookup reports "no postings offset table".
+        let toc = build_toc(
+            symbols_off as u64,
+            series_off as u64,
+            out.len() as u64,
+            0,
+            0,
+        );
+        out.extend_from_slice(&toc);
+        return out;
+    }
+
     let postings_off = out.len();
 
     // Postings lists: the all-series key first, then one list per label pair.
@@ -593,19 +623,35 @@ fn build_index(series: &[PreparedSeries]) -> Vec<u8> {
     out.extend_from_slice(&content);
     out.extend_from_slice(&crc32c::crc32c(&content).to_be_bytes());
 
-    // Table of contents: six offsets plus a CRC over them.
-    let mut toc = Vec::new();
-    toc.extend_from_slice(&(symbols_off as u64).to_be_bytes());
-    toc.extend_from_slice(&(series_off as u64).to_be_bytes());
-    toc.extend_from_slice(&(postings_off as u64).to_be_bytes());
-    toc.extend_from_slice(&0u64.to_be_bytes());
-    toc.extend_from_slice(&(postings_off as u64).to_be_bytes());
-    toc.extend_from_slice(&(postings_table_off as u64).to_be_bytes());
-    let toc_crc = crc32c::crc32c(&toc);
-    out.extend_from_slice(&toc);
-    out.extend_from_slice(&toc_crc.to_be_bytes());
+    out.extend_from_slice(&build_toc(
+        symbols_off as u64,
+        series_off as u64,
+        postings_off as u64,
+        postings_off as u64,
+        postings_table_off as u64,
+    ));
 
     out
+}
+
+/// Table of contents: six big-endian offsets plus a CRC over them.
+fn build_toc(
+    symbols: u64,
+    series: u64,
+    label_indices: u64,
+    postings: u64,
+    postings_table: u64,
+) -> Vec<u8> {
+    let mut toc = Vec::with_capacity(52);
+    toc.extend_from_slice(&symbols.to_be_bytes());
+    toc.extend_from_slice(&series.to_be_bytes());
+    toc.extend_from_slice(&label_indices.to_be_bytes());
+    toc.extend_from_slice(&0u64.to_be_bytes());
+    toc.extend_from_slice(&postings.to_be_bytes());
+    toc.extend_from_slice(&postings_table.to_be_bytes());
+    let crc = crc32c::crc32c(&toc);
+    toc.extend_from_slice(&crc.to_be_bytes());
+    toc
 }
 
 fn write_postings_list(out: &mut Vec<u8>, refs: &[u64]) {

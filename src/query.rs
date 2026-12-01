@@ -166,6 +166,55 @@ pub trait SampleIterator {
     fn next_sample(&mut self) -> Result<Option<Sample>>;
 }
 
+/// Counters describing what a query actually did.
+///
+/// Iterators keep their own copy and hand out a snapshot, so the numbers are
+/// readable while a query is still running and cost nothing to collect.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct QueryStats {
+    /// Blocks the selector considered relevant for the time range.
+    pub blocks_selected: usize,
+    /// Blocks that actually produced a cursor.
+    pub blocks_opened: usize,
+    /// Series references pulled from postings and resolved.
+    pub series_scanned: u64,
+    /// Logical series emitted to the caller.
+    pub series_emitted: u64,
+    /// Chunks decoded.
+    pub chunks_read: u64,
+    /// Samples handed to the caller.
+    pub samples_emitted: u64,
+    /// Samples dropped because they were out of range or tombstoned.
+    pub samples_filtered: u64,
+    /// Samples dropped by the duplicate policy.
+    pub duplicates_dropped: u64,
+    /// Block-level failures tolerated by [`crate::BlockErrorPolicy::Collect`].
+    pub errors: u64,
+    /// Wall-clock time spent, in milliseconds, when the producer measured it.
+    pub elapsed_ms: u64,
+}
+
+impl QueryStats {
+    /// Adds another snapshot into this one.
+    pub fn merge(&mut self, other: &QueryStats) {
+        self.blocks_selected += other.blocks_selected;
+        self.blocks_opened += other.blocks_opened;
+        self.series_scanned += other.series_scanned;
+        self.series_emitted += other.series_emitted;
+        self.chunks_read += other.chunks_read;
+        self.samples_emitted += other.samples_emitted;
+        self.samples_filtered += other.samples_filtered;
+        self.duplicates_dropped += other.duplicates_dropped;
+        self.errors += other.errors;
+        self.elapsed_ms = self.elapsed_ms.max(other.elapsed_ms);
+    }
+
+    /// True when every selected block was read without a tolerated failure.
+    pub fn is_complete(&self) -> bool {
+        self.errors == 0
+    }
+}
+
 /// A cooperative cancellation flag, shareable across threads.
 ///
 /// Iterators check it at every `next` boundary, so cancelling stops the query

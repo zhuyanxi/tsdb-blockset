@@ -62,6 +62,7 @@
 
 pub mod block_handle;
 pub mod block_selector;
+pub mod block_set;
 pub mod catalog;
 pub mod error;
 pub mod overlap;
@@ -69,14 +70,17 @@ pub mod query;
 pub mod sample;
 pub mod series;
 pub mod series_identity;
+pub mod series_merge;
 
 pub use block_handle::{BlockHandle, BlockOpenOptions, BlockParts};
 pub use block_selector::BlockSelector;
+pub use block_set::{BlockErrorPolicy, BlockMatches, BlockSet, BlockSetOptions};
 pub use catalog::{BlockCatalog, CatalogOptions, IgnoreReason, IgnoredBlock};
 pub use error::{Error, Result};
 pub use overlap::{BlockConflict, DuplicatePolicy, Lineage, OverlapPolicy, Supersession};
 pub use query::{
-    Cancellation, LabelMatcher, MatchType, SampleIterator, SelectRequest, SeriesSet, TimeRange,
+    Cancellation, LabelMatcher, MatchType, QueryStats, SampleIterator, SelectRequest, SeriesSet,
+    TimeRange,
 };
 pub use sample::{FloatHistogram, IntHistogram, Sample, SampleKind, SampleValue};
 pub use series::{Label, Labels, LogicalSeries};
