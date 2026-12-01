@@ -92,6 +92,11 @@ impl<'a> BlockCursor<'a> {
         self.block
     }
 
+    /// The opened parts of that block, for the sample stream.
+    pub(crate) fn parts(&self) -> &'a BlockParts {
+        self.parts
+    }
+
     /// Series references resolved so far, including the ones skipped because
     /// their chunks miss the range.
     pub fn scanned(&self) -> u64 {
@@ -164,6 +169,16 @@ pub(crate) fn series_labels(series: &SeriesRef) -> std::result::Result<Labels, t
         .map_err(|e| tsdb_reader::Error::corrupt(format!("series labels: {e}")))
 }
 
+/// Policies and range a merge runs with.
+#[derive(Debug, Clone)]
+pub(crate) struct MergeOptions {
+    pub(crate) block_errors: BlockErrorPolicy,
+    pub(crate) duplicates: crate::overlap::DuplicatePolicy,
+    pub(crate) max_series: Option<usize>,
+    pub(crate) cancellation: Option<Cancellation>,
+    pub(crate) range: TimeRange,
+}
+
 /// The cross-block merge: one logical series per distinct label set.
 ///
 /// Created by [`crate::BlockSet::select`]. Memory use is
@@ -177,10 +192,7 @@ pub struct MergedSeriesSet<'a> {
     /// Cursors that produced their last series (or failed and were collected).
     done: Vec<bool>,
     ids: SeriesIdAllocator,
-    range: TimeRange,
-    block_errors: BlockErrorPolicy,
-    max_series: Option<usize>,
-    cancellation: Option<Cancellation>,
+    options: MergeOptions,
     stats: QueryStats,
     errors: Vec<Error>,
     finished: bool,
@@ -191,10 +203,7 @@ impl<'a> MergedSeriesSet<'a> {
         cursors: Vec<BlockCursor<'a>>,
         errors: Vec<Error>,
         stats: QueryStats,
-        block_errors: BlockErrorPolicy,
-        max_series: Option<usize>,
-        cancellation: Option<Cancellation>,
-        range: TimeRange,
+        options: MergeOptions,
     ) -> Self {
         let count = cursors.len();
         Self {
@@ -203,10 +212,7 @@ impl<'a> MergedSeriesSet<'a> {
             head_labels: (0..count).map(|_| None).collect(),
             done: vec![false; count],
             ids: SeriesIdAllocator::new(),
-            range,
-            block_errors,
-            max_series,
-            cancellation,
+            options,
             stats,
             errors,
             finished: false,
@@ -226,7 +232,7 @@ impl<'a> MergedSeriesSet<'a> {
         if self.finished {
             return Ok(None);
         }
-        if let Some(token) = &self.cancellation {
+        if let Some(token) = &self.options.cancellation {
             token.check()?;
         }
         self.advance_cursors()?;
@@ -248,16 +254,17 @@ impl<'a> MergedSeriesSet<'a> {
                 .take()
                 .expect("a head with labels is present");
             self.head_labels[index] = None;
-            let window = chunk_window(&series.chunks, self.range);
+            let window = chunk_window(&series.chunks, self.options.range);
             groups.push(ChunkGroup {
                 block: index,
+                series_ref: series.id,
                 chunks: series.chunks[window].to_vec(),
             });
         }
         debug_assert!(!groups.is_empty(), "the minimum came from some cursor");
         groups.sort_by_key(|group| group.block);
 
-        if let Some(limit) = self.max_series {
+        if let Some(limit) = self.options.max_series {
             if self.stats.series_emitted as usize >= limit {
                 return Err(Error::TooManySeries { limit });
             }
@@ -286,7 +293,7 @@ impl<'a> MergedSeriesSet<'a> {
                     self.head_labels[index] = Some(labels);
                 }
                 Ok(None) => self.done[index] = true,
-                Err(error) => match self.block_errors {
+                Err(error) => match self.options.block_errors {
                     BlockErrorPolicy::Fail => return Err(error),
                     BlockErrorPolicy::Collect => {
                         self.stats.errors += 1;
@@ -311,7 +318,42 @@ impl<'a> MergedSeriesSet<'a> {
         minimum.cloned()
     }
 
-    /// Counters describing what the merge did so far.
+    /// Streams the samples of one logical series.
+    ///
+    /// The stream borrows this set (for the block handles) and the series (for
+    /// the chunk lists), and decodes at most one chunk per block at a time.
+    pub fn samples<'b, 's>(
+        &'b self,
+        series: &'s LogicalSeries,
+    ) -> crate::chunk_merge::SampleStream<'b, 's> {
+        let cursors = series
+            .groups()
+            .iter()
+            .map(|group| {
+                let cursor = &self.cursors[group.block];
+                crate::chunk_merge::BlockSamples::new(
+                    cursor.parts(),
+                    cursor.block().id(),
+                    &group.chunks,
+                    group.series_ref,
+                    self.options.range,
+                )
+            })
+            .collect();
+        crate::chunk_merge::SampleStream::new(
+            cursors,
+            self.options.range,
+            self.options.duplicates,
+            self.options.cancellation.clone(),
+            series.labels().to_string(),
+        )
+    }
+
+    /// Counters describing the series merge so far.
+    ///
+    /// Covers block and series counts. Chunk and sample counters belong to the
+    /// [`crate::SampleStream`] that reads them: keeping them here would mean an
+    /// atomic update per sample, which costs more than the bookkeeping is worth.
     pub fn stats(&self) -> QueryStats {
         let mut stats = self.stats;
         stats.blocks_opened = self.cursors.len();

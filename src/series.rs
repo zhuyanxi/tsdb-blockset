@@ -228,6 +228,8 @@ impl std::hash::Hasher for Fnv1a {
 pub(crate) struct ChunkGroup {
     /// Index into the query's block list.
     pub(crate) block: usize,
+    /// Block-local series reference, needed to look up tombstones.
+    pub(crate) series_ref: u64,
     /// Chunks of this series inside the queried range, in time order.
     pub(crate) chunks: Vec<ChunkMeta>,
 }
@@ -361,10 +363,12 @@ mod tests {
             groups: vec![
                 ChunkGroup {
                     block: 0,
+                    series_ref: 10,
                     chunks: vec![chunk(1), chunk(2)],
                 },
                 ChunkGroup {
                     block: 1,
+                    series_ref: 20,
                     chunks: vec![chunk(3)],
                 },
             ]

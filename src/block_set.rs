@@ -220,10 +220,13 @@ impl BlockSet {
             cursors,
             errors,
             stats,
-            self.options.block_errors,
-            self.options.max_series,
-            self.options.cancellation.clone(),
-            request.time_range,
+            crate::series_merge::MergeOptions {
+                block_errors: self.options.block_errors,
+                duplicates: self.options.duplicates,
+                max_series: self.options.max_series,
+                cancellation: self.options.cancellation.clone(),
+                range: request.time_range,
+            },
         ))
     }
 }

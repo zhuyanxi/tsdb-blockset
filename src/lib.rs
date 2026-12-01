@@ -19,8 +19,11 @@
 //!
 //! # Example
 //!
-//! ```text
-//! let catalog = BlockCatalog::open("/var/lib/prometheus".as_ref())?;
+//! ```no_run
+//! # fn main() -> Result<(), tsdb_blockset::Error> {
+//! use tsdb_blockset::{BlockCatalog, BlockSet, LabelMatcher, SelectRequest, TimeRange};
+//!
+//! let catalog = BlockCatalog::open_default("/var/lib/prometheus".as_ref())?;
 //! let set = BlockSet::new(catalog)?;
 //!
 //! let request = SelectRequest::new(
@@ -35,6 +38,8 @@
 //!         println!("{} {:?} {:?}", sample.timestamp, series.labels(), sample.value);
 //!     }
 //! }
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # Guarantees
@@ -64,6 +69,7 @@ pub mod block_handle;
 pub mod block_selector;
 pub mod block_set;
 pub mod catalog;
+pub mod chunk_merge;
 pub mod error;
 pub mod overlap;
 pub mod query;
@@ -76,6 +82,7 @@ pub use block_handle::{BlockHandle, BlockOpenOptions, BlockParts};
 pub use block_selector::BlockSelector;
 pub use block_set::{BlockErrorPolicy, BlockMatches, BlockSet, BlockSetOptions};
 pub use catalog::{BlockCatalog, CatalogOptions, IgnoreReason, IgnoredBlock};
+pub use chunk_merge::SampleStream;
 pub use error::{Error, Result};
 pub use overlap::{BlockConflict, DuplicatePolicy, Lineage, OverlapPolicy, Supersession};
 pub use query::{

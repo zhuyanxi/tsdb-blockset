@@ -60,12 +60,23 @@ impl SampleValue {
         }
     }
 
-    /// True for the Prometheus stale marker: the value `Float` variant carries
-    /// the reserved NaN payload `0x7ff0000000000002`.
+    /// True for a Prometheus stale marker.
+    ///
+    /// The marker is encoded differently per sample type, and all three forms
+    /// are recognised here:
+    ///
+    /// * float: the reserved NaN payload `0x7ff0000000000002`;
+    /// * integer histogram: no observations and a `NaN` sum, which is what
+    ///   Prometheus writes into a histogram chunk to close a series;
+    /// * float histogram: the same, with a float count.
+    ///
+    /// A stale marker is *data*, not an error: a query engine uses it to know
+    /// that a series ended, so it must survive this layer untouched.
     pub fn is_stale(&self) -> bool {
         match self {
             SampleValue::Float(v) => v.to_bits() == STALE_NAN_BITS,
-            _ => false,
+            SampleValue::IntHistogram(h) => h.count == 0 && h.sum.is_nan(),
+            SampleValue::FloatHistogram(h) => h.count == 0.0 && h.sum.is_nan(),
         }
     }
 
@@ -241,6 +252,52 @@ mod tests {
         assert!(stale.is_stale());
         assert!(!Sample::float(1, f64::NAN).is_stale());
         assert!(!Sample::float(1, 0.0).is_stale());
+    }
+
+    #[test]
+    fn histogram_stale_markers_use_the_prometheus_encoding() {
+        let mut histogram = IntHistogram {
+            st: 0,
+            count: 0,
+            zero_count: 0,
+            sum: f64::NAN,
+            schema: 0,
+            zero_threshold: 0.0,
+            pos_spans: vec![],
+            neg_spans: vec![],
+            pos_counts: vec![],
+            neg_counts: vec![],
+            pos_deltas: vec![],
+            neg_deltas: vec![],
+            custom_values: vec![],
+            chunk_reset_hint: CounterResetHint::Unknown,
+            counter_reset_hint: CounterResetHint::Unknown,
+        };
+        assert!(SampleValue::IntHistogram(histogram.clone()).is_stale());
+        // A real (empty) histogram is not a marker.
+        histogram.sum = 0.0;
+        assert!(!SampleValue::IntHistogram(histogram.clone()).is_stale());
+        // Neither is a histogram with observations.
+        histogram.count = 1;
+        histogram.sum = f64::NAN;
+        assert!(!SampleValue::IntHistogram(histogram).is_stale());
+
+        let float = FloatHistogram {
+            st: 0,
+            count: 0.0,
+            zero_count: 0.0,
+            sum: f64::NAN,
+            schema: 0,
+            zero_threshold: 0.0,
+            pos_spans: vec![],
+            neg_spans: vec![],
+            pos_buckets: vec![],
+            neg_buckets: vec![],
+            custom_values: vec![],
+            chunk_reset_hint: CounterResetHint::Unknown,
+            counter_reset_hint: CounterResetHint::Unknown,
+        };
+        assert!(SampleValue::FloatHistogram(float).is_stale());
     }
 
     #[test]
