@@ -10,6 +10,18 @@ While the crate is pre-1.0, a breaking change bumps the minor version.
 
 Nothing yet.
 
+## [0.1.1] - 2026-12-02
+
+A documentation release. The library code, tests and public API are identical to
+`0.1.0`; this version exists so the crate page carries the current README —
+`0.1.0` shipped the pre-release text, which still said the crate was unpublished.
+
+### Documentation
+
+- README (English and Chinese): crates.io and docs.rs badges, the published
+  status, and the `0.1` requirement instead of the git fallback
+- CHANGELOG: records the 0.1.0 publish date and its `v0.1.0` tag
+
 ## [0.1.0] - 2026-12-01
 
 First implementation of the block-set layer described in
@@ -66,5 +78,6 @@ usable but may still change before `tsdb-promql` adapts to it.
 - Differential testing against Prometheus' Go `Querier` is still missing; see
   [README § Known gaps](README.md#known-gaps).
 
-[Unreleased]: https://github.com/zhuyanxi/tsdb-blockset/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/zhuyanxi/tsdb-blockset/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/zhuyanxi/tsdb-blockset/releases/tag/v0.1.1
 [0.1.0]: https://github.com/zhuyanxi/tsdb-blockset/releases/tag/v0.1.0

@@ -28,7 +28,7 @@ tsdb-reader 0.3.0    ← 单 Block 解析：index v1–v3、chunk 编码
 
 ## 状态
 
-`0.1.0`，已发布到 crates.io：公共 API 已按下面的契约实现，并由 122 个测试
+`0.1.1`，已发布到 crates.io：公共 API 已按下面的契约实现，并由 122 个测试
 覆盖；但在 `tsdb-promql` 完成适配前，minor 版本之间仍可能调整。
 
 | 能力 | 状态 |
@@ -66,7 +66,7 @@ tsdb-blockset = "0.1"
 
 ```toml
 [dependencies]
-tsdb-blockset = { git = "https://github.com/zhuyanxi/tsdb-blockset", tag = "v0.1.0" }
+tsdb-blockset = { git = "https://github.com/zhuyanxi/tsdb-blockset", tag = "v0.1.1" }
 ```
 
 `tsdb-reader` 被精确锁定为公共 API 所 re-export 的版本（`=0.3.0`），

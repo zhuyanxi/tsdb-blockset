@@ -32,7 +32,7 @@ No PromQL. No Arrow. No DataFusion. Two runtime dependencies, both visible in
 
 ## Status
 
-`0.1.0`, published on crates.io: the public API follows the contract below and is
+`0.1.1`, published on crates.io: the public API follows the contract below and is
 covered by 122 tests, but it may still change between minor versions until
 `tsdb-promql` has adapted to it.
 
@@ -73,7 +73,7 @@ If you need an unreleased change, pin the repository instead:
 
 ```toml
 [dependencies]
-tsdb-blockset = { git = "https://github.com/zhuyanxi/tsdb-blockset", tag = "v0.1.0" }
+tsdb-blockset = { git = "https://github.com/zhuyanxi/tsdb-blockset", tag = "v0.1.1" }
 ```
 
 `tsdb-reader` is pinned to the exact version whose types the public API re-exports
