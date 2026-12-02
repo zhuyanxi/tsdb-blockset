@@ -62,7 +62,7 @@ usable but may still change before `tsdb-promql` adapts to it.
 
 ### Notes
 
-- Not yet published to crates.io.
+- Published on crates.io as `tsdb-blockset 0.1.0` (2026-12-02) and tagged `v0.1.0`.
 - Differential testing against Prometheus' Go `Querier` is still missing; see
   [README § Known gaps](README.md#known-gaps).
 

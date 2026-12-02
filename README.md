@@ -1,6 +1,8 @@
 # tsdb-blockset
 
 [![CI](https://github.com/zhuyanxi/tsdb-blockset/actions/workflows/ci.yml/badge.svg)](https://github.com/zhuyanxi/tsdb-blockset/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/tsdb-blockset.svg)](https://crates.io/crates/tsdb-blockset)
+[![docs.rs](https://img.shields.io/docsrs/tsdb-blockset.svg)](https://docs.rs/tsdb-blockset)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![MSRV](https://img.shields.io/badge/MSRV-1.82-blue.svg)](#compatibility)
 [![unsafe: forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](#compatibility)
@@ -30,9 +32,9 @@ No PromQL. No Arrow. No DataFusion. Two runtime dependencies, both visible in
 
 ## Status
 
-`0.1.0`, pre-release: the public API follows the contract below and is covered by
-122 tests, but it may still change between minor versions until `tsdb-promql` has
-adapted to it. Not yet published to crates.io.
+`0.1.0`, published on crates.io: the public API follows the contract below and is
+covered by 122 tests, but it may still change between minor versions until
+`tsdb-promql` has adapted to it.
 
 | Area | State |
 |---|---|
@@ -62,19 +64,16 @@ with a silent `continue`.
 
 ## Installation
 
-Not on crates.io yet — depend on the repository and pin a commit or tag for
-reproducible builds:
-
-```toml
-[dependencies]
-tsdb-blockset = { git = "https://github.com/zhuyanxi/tsdb-blockset", branch = "main" }
-```
-
-After the first release the usual form applies:
-
 ```toml
 [dependencies]
 tsdb-blockset = "0.1"
+```
+
+If you need an unreleased change, pin the repository instead:
+
+```toml
+[dependencies]
+tsdb-blockset = { git = "https://github.com/zhuyanxi/tsdb-blockset", tag = "v0.1.0" }
 ```
 
 `tsdb-reader` is pinned to the exact version whose types the public API re-exports
@@ -251,8 +250,7 @@ allocated (block data lives in `mmap`, not on the heap).
 
 ## Documentation
 
-- API reference: <https://docs.rs/tsdb-blockset> after the first release, or
-  `cargo doc --open`
+- API reference: <https://docs.rs/tsdb-blockset>, or `cargo doc --open`
 - [Error handling](docs/error-handling.md): error taxonomy, the incomplete-result
   contract, cancellation and resource lifetimes
 - [`examples/basic_query.rs`](examples/basic_query.rs): end-to-end, public API only

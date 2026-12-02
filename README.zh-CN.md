@@ -1,6 +1,8 @@
 # tsdb-blockset
 
 [![CI](https://github.com/zhuyanxi/tsdb-blockset/actions/workflows/ci.yml/badge.svg)](https://github.com/zhuyanxi/tsdb-blockset/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/tsdb-blockset.svg)](https://crates.io/crates/tsdb-blockset)
+[![docs.rs](https://img.shields.io/docsrs/tsdb-blockset.svg)](https://docs.rs/tsdb-blockset)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![MSRV](https://img.shields.io/badge/MSRV-1.82-blue.svg)](#兼容性)
 [![unsafe: forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](#兼容性)
@@ -26,8 +28,8 @@ tsdb-reader 0.3.0    ← 单 Block 解析：index v1–v3、chunk 编码
 
 ## 状态
 
-`0.1.0` 预发布：公共 API 已按下面的契约实现，并由 122 个测试覆盖；但在
-`tsdb-promql` 完成适配前，minor 版本之间仍可能调整。尚未发布到 crates.io。
+`0.1.0`，已发布到 crates.io：公共 API 已按下面的契约实现，并由 122 个测试
+覆盖；但在 `tsdb-promql` 完成适配前，minor 版本之间仍可能调整。
 
 | 能力 | 状态 |
 |---|---|
@@ -55,18 +57,16 @@ tsdb-reader 0.3.0    ← 单 Block 解析：index v1–v3、chunk 编码
 
 ## 安装
 
-尚未发布到 crates.io，请直接依赖仓库，并固定 commit 或 tag 以保证可复现：
-
-```toml
-[dependencies]
-tsdb-blockset = { git = "https://github.com/zhuyanxi/tsdb-blockset", branch = "main" }
-```
-
-首次发布之后使用常规写法：
-
 ```toml
 [dependencies]
 tsdb-blockset = "0.1"
+```
+
+如果需要尚未发布到 crates.io 的改动，请固定仓库的 tag：
+
+```toml
+[dependencies]
+tsdb-blockset = { git = "https://github.com/zhuyanxi/tsdb-blockset", tag = "v0.1.0" }
 ```
 
 `tsdb-reader` 被精确锁定为公共 API 所 re-export 的版本（`=0.3.0`），
@@ -229,7 +229,7 @@ Apple Silicon，`--release`，`cargo bench` 的一次实测（仅作数量级参
 
 ## 文档
 
-- API 文档：首次发布后见 <https://docs.rs/tsdb-blockset>，或 `cargo doc --open`
+- API 文档：<https://docs.rs/tsdb-blockset>，或 `cargo doc --open`
 - [错误处理](docs/error-handling.md)：错误分类、不完整结果的契约、取消与资源生命周期
 - [`examples/basic_query.rs`](examples/basic_query.rs)：只用公共 API 的端到端示例
 - [实施计划](https://github.com/zhuyanxi/tsdb-blockset/blob/main/docs/implementation-plan.md)：逐任务分析、风险、假设，以及实现与计划的偏差
