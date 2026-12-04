@@ -27,7 +27,7 @@ jobs:
         # `1.82.0` is the MSRV declared in Cargo.toml; keep them in sync.
         rust: [stable, "1.82.0"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
